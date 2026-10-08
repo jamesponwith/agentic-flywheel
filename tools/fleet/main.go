@@ -590,7 +590,7 @@ func doRun(rosterPath string, execute bool, perBuilder time.Duration, onlyBead s
 	}
 	fmt.Println()
 	for _, a := range plan.Assignments {
-		fmt.Printf("  %-22s %-12s w%d → %s\n", a.Repo, a.Bead, a.Weight, a.Title)
+		fmt.Printf("  %-22s %-12s w%d %-8s → %s\n", a.Repo, a.Bead, a.Weight, a.Runner, a.Title)
 	}
 	fmt.Println()
 

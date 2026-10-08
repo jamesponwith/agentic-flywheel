@@ -163,6 +163,10 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 			}
 
 			b := Builder{Bead: a.Bead, Repo: a.Repo, Agent: a.Agent, Started: time.Now()}
+			bo := opts
+			if a.Runner != "" {
+				bo.Runner = r.profile(a.Runner)
+			}
 			repo, ok := r.Repo(a.Repo)
 			if !ok {
 				b.Outcome, b.Detail = "error", "repo not in roster"
@@ -180,7 +184,9 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 				out[i] = b
 				return
 			}
-			if held {
+			// The hold is Claude Max's quota; it must not idle OpenCode Go work.
+			quotaBound := bo.Runner.holdsQuota()
+			if held && quotaBound {
 				b.Outcome = "skipped"
 				b.Detail = fmt.Sprintf("account quota returns %s (in %s) — not dispatched; %s",
 					heldTo.Local().Format("15:04 MST"), time.Until(heldTo).Round(time.Minute), heldWhy)
@@ -190,7 +196,7 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 			quota.Lock()
 			hit, when := quota.hit, quota.when
 			quota.Unlock()
-			if hit {
+			if hit && quotaBound {
 				b.Outcome = "skipped"
 				b.Detail = "account out of quota — not dispatched"
 				if when != "" {
@@ -214,7 +220,7 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 				return
 			}
 			defer coordRelease()
-			res := build(repo, a, opts)
+			res := build(repo, a, bo)
 			if res.RateLimited {
 				quota.Lock()
 				if !quota.hit {
@@ -316,12 +322,12 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
 	prompt := fmt.Sprintf("/flywheel-next %s", a.Bead)
 	runner := opts.Runner.resolved()
 	args := runner.argv(prompt)
-	if opts.MaxTurns > 0 && runner.Cmd == "claude" {
+	if opts.MaxTurns > 0 && runner.isClaude() {
 		// A turn cap is not a universal concept; only pass it to a CLI known
 		// to have one. The wall-clock cap bounds every runner regardless.
 		args = append(args, "--max-turns", fmt.Sprint(opts.MaxTurns))
 	}
-	if runner.Cmd == "claude" {
+	if runner.isClaude() {
 		args = append(args, "--disallowed-tools", unattendedDenials)
 	}
 	cmd := exec.CommandContext(ctx, runner.Cmd, args...)
@@ -369,6 +375,10 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
 	cmd.Env = withIdentity(
 		append(withAgent(hermeticEnv(), a.Agent), "FLYWHEEL_PROJECT_KEY="+repo.Path),
 		repo.Name)
+	// Last, so the profile wins: exec keeps the final value of a duplicate.
+	for k, v := range runner.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
 
 	// Poll the kill switch while the builder runs. Without this the switch only
 	// gated ALLOCATION: a human pulling it at 2am would watch every in-flight

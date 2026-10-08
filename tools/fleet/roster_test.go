@@ -137,17 +137,161 @@ func TestCommittedRosterStillReportsItsCost(t *testing.T) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		t.Fatal(err)
 	}
-	if r.Runner.Cmd == "" {
-		return // no override; the default already carries the flag
-	}
-	argv := strings.Join(r.Runner.argv("x"), " ")
-	for _, want := range DefaultRunner().Args {
-		if strings.Contains(want, "{prompt}") || strings.Contains(argv, want) {
-			continue
+	// parseRunReport reads Claude Code's report, so every claude profile must
+	// keep the flag. Other runners land UNMEASURED until it learns their shape.
+	runners := []Runner{r.Runner}
+	for _, p := range r.Runners {
+		if p.Cmd == "claude" {
+			runners = append(runners, p)
 		}
-		t.Errorf("roster runner drops %q from the default argv, so runs report no spend.\n"+
-			"argv = %q\nIf the swapped-in agent reports cost another way, teach parseRunReport that shape "+
-			"and update this test — do not just delete the flag.", want, argv)
+	}
+	for _, rn := range runners {
+		if rn.Cmd == "" {
+			continue // no override; the default already carries the flag
+		}
+		argv := strings.Join(rn.argv("x"), " ")
+		for _, want := range DefaultRunner().Args {
+			if strings.Contains(want, "{prompt}") || strings.Contains(argv, want) {
+				continue
+			}
+			t.Errorf("roster runner drops %q from the default argv, so runs report no spend.\n"+
+				"argv = %q\nIf the swapped-in agent reports cost another way, teach parseRunReport that shape "+
+				"and update this test — do not just delete the flag.", want, argv)
+		}
+	}
+}
+
+func TestCommittedRosterRoutesTheFleet(t *testing.T) {
+	// fw-lyv: routine work through llm-router to OpenCode Go, heavy work to
+	// Claude Code directly, and ADR 0003's merge denial on both.
+	r, err := LoadRoster("../../.flywheel/roster.json")
+	if err != nil {
+		t.Skipf("roster not loadable here: %v", err)
+	}
+	if r.Routing.Default != "opencode" || r.Routing.Heavy != "claude" {
+		t.Fatalf("routing = %+v, want default opencode, heavy claude", r.Routing)
+	}
+	if env := r.Runners["claude"].Env; len(env) != 0 {
+		t.Errorf("claude profile sets env %v; Max auth stays inside the unmodified CLI", env)
+	}
+	cfg := r.Runners["opencode"].Env["OPENCODE_CONFIG_CONTENT"]
+	var oc struct {
+		Provider   map[string]struct{ Options struct{ BaseURL string } }
+		Permission struct{ Bash map[string]string }
+	}
+	if err := json.Unmarshal([]byte(cfg), &oc); err != nil {
+		t.Fatalf("OPENCODE_CONFIG_CONTENT is not JSON: %v", err)
+	}
+	if got := oc.Provider["opencode-go"].Options.BaseURL; got != "http://127.0.0.1:8484/v1" {
+		t.Errorf("opencode-go baseURL = %q, want the loopback router", got)
+	}
+	// OpenCode allows whatever is not denied, and reads neither
+	// .claude/settings.json nor --disallowed-tools: deny by default.
+	for _, p := range []string{"*", "gh pr merge*", "git push --force*", "git push -f*"} {
+		if oc.Permission.Bash[p] != "deny" {
+			t.Errorf("opencode profile does not deny %q (ADR 0003): %s", p, cfg)
+		}
+	}
+	// Order is the rule in OpenCode — the last match wins — so the catch-all
+	// deny must come first and the merge denial after every allow.
+	if strings.Index(cfg, `"*":"deny"`) > strings.Index(cfg, `"allow"`) ||
+		strings.LastIndex(cfg, `"allow"`) > strings.Index(cfg, `"gh pr merge*"`) {
+		t.Errorf("opencode bash rules are out of order: %s", cfg)
+	}
+}
+
+func TestRunnerRouting(t *testing.T) {
+	r := Roster{
+		Runners: map[string]Runner{"claude": {Cmd: "claude"}, "opencode": {Cmd: "opencode"}},
+		Routing: Routing{Default: "opencode", Heavy: "claude"},
+	}
+	tests := []struct {
+		name   string
+		labels []string
+		want   string
+	}{
+		{"unlabelled is ordinary work", nil, "opencode"},
+		{"w:2 is ordinary work", []string{"w:2"}, "opencode"},
+		{"w:3 is heavy", []string{"w:3"}, "claude"},
+		{"an explicit label beats weight", []string{"w:3", "skill:opencode"}, "opencode"},
+		{"skill:claude picks claude", []string{"w:1", "skill:claude"}, "claude"},
+		{"an unrelated skill does not pick a runner", []string{"skill:go"}, "opencode"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := r.runnerFor(Bead{Labels: tt.labels}); got != tt.want {
+				t.Errorf("runnerFor = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if got := (Roster{}).runnerFor(Bead{Labels: []string{"w:3"}}); got != "" {
+		t.Errorf("a roster without profiles routed to %q, want the legacy runner", got)
+	}
+}
+
+func TestMatchIgnoresRunnerLabels(t *testing.T) {
+	// skill:claude picks a runner; it must not decline the bead for want of a
+	// builder that lists "claude" as a skill.
+	r := Roster{
+		Runners: map[string]Runner{"claude": {Cmd: "claude"}},
+		Agents:  []Agent{{Name: "b", Role: "builder", Repos: []string{"*"}, Skills: []string{"go"}}},
+	}
+	if got := r.Match("builder", "x", Bead{Labels: []string{"skill:claude", "lang:go"}}); len(got) != 1 {
+		t.Errorf("Match = %v, want the go builder", got)
+	}
+	if got := r.Match("builder", "x", Bead{Labels: []string{"skill:claude", "lang:py"}}); len(got) != 0 {
+		t.Errorf("Match = %v, a real skill demand must still decline", got)
+	}
+}
+
+func TestCheckRunnersRefuses(t *testing.T) {
+	ok := map[string]Runner{"claude": {Cmd: "claude"}}
+	tests := []struct {
+		name string
+		r    Roster
+	}{
+		{"default names an undeclared profile", Roster{Runners: ok, Routing: Routing{Default: "opencode"}}},
+		{"heavy names an undeclared profile", Roster{Runners: ok, Routing: Routing{Heavy: "claud"}}},
+		{"a credential in env", Roster{Runners: map[string]Runner{"o": {Cmd: "o", Env: map[string]string{"OPENCODE_API_KEY": "x"}}}}},
+		{"a token in env", Roster{Runners: map[string]Runner{"o": {Cmd: "o", Env: map[string]string{"gh_token": "x"}}}}},
+		{"a key inside a value", Roster{Runners: map[string]Runner{"o": {Cmd: "o", Env: map[string]string{"CFG": `{"apiKey":"sk-1"}`}}}}},
+		{"re-arming a stripped GIT_DIR", Roster{Runners: map[string]Runner{"o": {Cmd: "o", Env: map[string]string{"GIT_DIR": "/x"}}}}},
+		{"overriding the audit identity", Roster{Runners: map[string]Runner{"o": {Cmd: "o", Env: map[string]string{"FLYWHEEL_AGENT": "x"}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.r.checkRunners(); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+	if err := (Roster{Runners: ok, Routing: Routing{Heavy: "claude"}}).checkRunners(); err != nil {
+		t.Errorf("valid routing refused: %v", err)
+	}
+}
+
+func TestQuotaHoldBindsOnlyClaude(t *testing.T) {
+	// A Claude Max 429 must not idle OpenCode Go work, whose 429s llm-router
+	// absorbs by failing over to Ollama.
+	t.Setenv("FLYWHEEL_AGENT_CMD", "")
+	if !(Runner{Cmd: "claude"}).holdsQuota() || !(Runner{}).holdsQuota() {
+		t.Error("claude runner escaped the quota hold")
+	}
+	if !(Runner{Cmd: "/opt/homebrew/bin/claude"}).holdsQuota() {
+		t.Error("claude by full path escaped the quota hold")
+	}
+	if (Runner{Cmd: "opencode"}).holdsQuota() {
+		t.Error("opencode runner held by the Claude quota")
+	}
+}
+
+func TestAgentCmdOverrideBypassesProfiles(t *testing.T) {
+	// FLYWHEEL_AGENT_CMD swaps the command only. Grafting it onto a profile
+	// ran `claude run --model ...` — another CLI's args and permissions.
+	r := Roster{Runners: map[string]Runner{"opencode": {Cmd: "opencode", Args: []string{"run", "{prompt}"}}}}
+	t.Setenv("FLYWHEEL_AGENT_CMD", "claude")
+	if got := strings.Join(r.profile("opencode").argv("x"), " "); got != "-p x --output-format json" {
+		t.Errorf("argv under override = %q, want the default runner's", got)
 	}
 }
 
