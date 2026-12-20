@@ -89,6 +89,38 @@ as "there was nothing to do", which is the one lie that would make the fleet
 untrustworthy. See [tools/fleet/README.md](tools/fleet/README.md) for why
 `hydrate` and leases exist.
 
+## Model routing on the Mac mini
+
+The roster routes by review weight, with explicit `skill:` labels taking
+precedence:
+
+| Bead | Runner | Model path |
+|------|--------|------------|
+| `w:1` mechanical | `opencode-fast` | GLM-5.3-Flash via OpenCode Go → llm-router |
+| `w:2` ordinary | `opencode` | Kimi K2.7 Code via OpenCode Go → llm-router |
+| `w:3` new subsystem / hard to reverse | `claude` | Claude Code CLI using the first-party Max login |
+| `skill:grok` | `grok` | Grok 4.7 via the xAI subscription → llm-router |
+
+Use `skill:claude` or `skill:opencode` to override the weight rule. Claude Max
+and the OpenAI subscription stay inside their first-party CLIs (`claude` and
+`codex`); those credentials are not sent through llm-router. Codex is not a
+fleet runner until `codex login` succeeds. The OpenCode child has no provider
+key: llm-router owns `OPENCODE_API_KEY` and preserves the OpenCode session
+header. OpenCode Go's response headers and router decisions, not a guessed
+balance, are the availability signal.
+
+Ollama is a cold last resort, not another subscription and not a 24/7
+service. The router tries the xAI subscription after OpenCode Go and before
+Ollama. The local mapping remains so failover has a final destination, but
+nothing starts `ollama serve` unless a subscription provider is unavailable
+and local compute is explicitly acceptable. A down Ollama endpoint is the
+normal idle state. The OpenCode runner notices that and continues; set
+`FLEET_REQUIRE_FALLBACK=1` only for a failover drill. If the repos are not under
+`~/Workspace`, set `FLYWHEEL_WORKSPACE` to their shared parent before running
+the fleet. Fleet scheduling remains opt-in; start with `fleet allocate`, review
+the selected profile, then run one supervised bead with
+`fleet run -execute -bead <id>`.
+
 ## Skills
 
 | Skill | Does |

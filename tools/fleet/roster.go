@@ -194,7 +194,7 @@ func LoadRoster(path string) (Roster, error) {
 // FLYWHEEL_* is the builder's audit identity.
 // ponytail: substring heuristic, not a secret scanner; it catches the obvious paste.
 func (r Roster) checkRunners() error {
-	for _, name := range []string{r.Routing.Default, r.Routing.Heavy} {
+	for _, name := range []string{r.Routing.Default, r.Routing.Mechanical, r.Routing.Heavy} {
 		if _, ok := r.Runners[name]; name != "" && !ok {
 			return fmt.Errorf("routing names runner %q, which runners does not declare", name)
 		}
@@ -210,6 +210,12 @@ func (r Roster) checkRunners() error {
 				if strings.Contains(u, bad) || strings.Contains(uv, "APIKEY") || strings.Contains(uv, "API_KEY") {
 					return fmt.Errorf("runner %q env %s looks like a credential: they stay out of the roster", name, k)
 				}
+			}
+		}
+		for _, k := range p.UnsetEnv {
+			u := strings.ToUpper(k)
+			if strings.HasPrefix(u, "GIT_") || u == "FLYWHEEL_AGENT" || u == "FLYWHEEL_PROJECT_KEY" || u == "FLYWHEEL_RUN_ID" {
+				return fmt.Errorf("runner %q may not unset spawner-owned %s", name, k)
 			}
 		}
 	}

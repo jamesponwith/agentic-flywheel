@@ -156,6 +156,38 @@ func TestAllocate(t *testing.T) {
 	}
 }
 
+func TestAllocateChoosesRunnerByWeightAndLabel(t *testing.T) {
+	r := testRoster()
+	r.Caps.ConcurrentBuilders = 4
+	r.Caps.ReviewWeightPerNight = 10
+	r.Runners = map[string]Runner{
+		"claude":        {Cmd: "claude"},
+		"opencode":      {Cmd: "opencode"},
+		"opencode-fast": {Cmd: "opencode"},
+	}
+	r.Routing = Routing{Mechanical: "opencode-fast", Default: "opencode", Heavy: "claude"}
+	beads := []Bead{
+		{ID: "w1", Status: "open", Type: "task", Priority: 1, Labels: []string{"lang:go", "w:1"}},
+		{ID: "w2", Status: "open", Type: "task", Priority: 1, Labels: []string{"lang:go", "w:2"}},
+		{ID: "w3", Status: "open", Type: "task", Priority: 1, Labels: []string{"lang:go", "w:3"}},
+		{ID: "override", Status: "open", Type: "task", Priority: 1, Labels: []string{"lang:go", "w:3", "skill:opencode"}},
+	}
+	plan, err := Allocate(r, fixtures(map[string][]Bead{"/r/router": beads}), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string, len(plan.Assignments))
+	for _, a := range plan.Assignments {
+		got[a.Bead] = a.Runner
+	}
+	want := map[string]string{"w1": "opencode-fast", "w2": "opencode", "w3": "claude", "override": "opencode"}
+	for bead, runner := range want {
+		if got[bead] != runner {
+			t.Errorf("bead %s runner = %q, want %q", bead, got[bead], runner)
+		}
+	}
+}
+
 func TestAllocateNeverExceedsNightlyPRCap(t *testing.T) {
 	r := testRoster()
 	r.Caps.ReviewWeightPerNight = 2

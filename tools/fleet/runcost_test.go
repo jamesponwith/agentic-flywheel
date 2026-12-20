@@ -67,6 +67,36 @@ func TestParseRunReport(t *testing.T) {
 	}
 }
 
+func TestParseOpenCodeStepEvents(t *testing.T) {
+	// OpenCode reports one JSONL step_finish event per model call. The fleet
+	// sums those values instead of marking every OpenCode Go run UNMEASURED.
+	in := `{"type":"step_start"}` + "\n" +
+		`{"type":"step_finish","part":{"reason":"tool-calls","cost":0.01,"tokens":{"total":120,"input":100,"output":20,"reasoning":4,"cache":{"read":0,"write":0}}}}` + "\n" +
+		`{"type":"text","part":{"text":"done"}}` + "\n" +
+		`{"type":"step_finish","part":{"reason":"stop","cost":0.02,"tokens":{"total":80,"input":65,"output":15,"reasoning":3,"cache":{"read":0,"write":0}}}}` + "\n"
+	r, ok := parseRunReport([]byte(in))
+	if !ok {
+		t.Fatal("OpenCode usage report was not recognized")
+	}
+	if r.TotalCostUSD != 0.03 {
+		t.Errorf("API-equivalent cost = %v, want 0.03", r.TotalCostUSD)
+	}
+	if r.tokens() != 200 {
+		t.Errorf("tokens = %d, want 200 from the provider's step totals", r.tokens())
+	}
+	if r.NumTurns != 2 {
+		t.Errorf("turns = %d, want 2", r.NumTurns)
+	}
+}
+
+func TestParseOpenCodeLocalUsageWithoutMarginalCost(t *testing.T) {
+	in := `{"type":"step_finish","part":{"reason":"stop","cost":0,"tokens":{"total":42,"input":30,"output":12,"reasoning":0,"cache":{"read":0,"write":0}}}}`
+	r, ok := parseRunReport([]byte(in))
+	if !ok || r.tokens() != 42 || r.TotalCostUSD != 0 {
+		t.Fatalf("local usage = %+v, ok=%v; want 42 measured tokens and zero marginal API cost", r, ok)
+	}
+}
+
 // Cache tokens dominate an agent run. Omitting them understates the bill by an
 // order of magnitude, which would make the cost test decide the wrong way.
 func TestTokensIncludeCache(t *testing.T) {
@@ -122,7 +152,7 @@ func TestLogSpendReachesTheLedger(t *testing.T) {
 	// assignment regardless (ADR 0003).
 	t.Setenv("FLYWHEEL_AGENT", "inherited/wrong")
 
-	a := Assignment{Repo: "r", Bead: "fw-x.1", Agent: "fleet/builder-go"}
+	a := Assignment{Repo: "r", Bead: "fw-x.1", Agent: "fleet/builder-go", Runner: "claude"}
 	var rep runReport
 	rep.TotalCostUSD = 0.0772740
 	rep.NumTurns = 7
@@ -149,6 +179,7 @@ func TestLogSpendReachesTheLedger(t *testing.T) {
 		"event":  "bead.cost",
 		"agent":  "fleet/builder-go",
 		"bead":   "fw-x.1",
+		"runner": "claude",
 		"usd":    "0.0773",
 		"tokens": "22844",
 		"turns":  "7",

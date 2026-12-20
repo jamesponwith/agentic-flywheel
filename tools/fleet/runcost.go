@@ -22,10 +22,11 @@ import (
 
 // runReport is the subset of an agent runner's JSON result we record.
 type runReport struct {
-	TotalCostUSD float64 `json:"total_cost_usd"`
-	NumTurns     int     `json:"num_turns"`
-	IsError      bool    `json:"is_error"`
-	Usage        struct {
+	TotalCostUSD   float64 `json:"total_cost_usd"`
+	ReportedTokens int     `json:"-"` // OpenCode's per-step total, including reasoning/cache
+	NumTurns       int     `json:"num_turns"`
+	IsError        bool    `json:"is_error"`
+	Usage          struct {
 		InputTokens        int `json:"input_tokens"`
 		OutputTokens       int `json:"output_tokens"`
 		CacheReadInput     int `json:"cache_read_input_tokens"`
@@ -55,6 +56,9 @@ func (r runReport) rateLimited() bool { return r.APIErrorStatus == 429 }
 // tokens is every token the run consumed, cache included. Cache reads are
 // cheaper but not free, and omitting them would understate the bill.
 func (r runReport) tokens() int {
+	if r.ReportedTokens > 0 {
+		return r.ReportedTokens
+	}
 	n := r.Usage.InputTokens + r.Usage.OutputTokens +
 		r.Usage.CacheReadInput + r.Usage.CacheCreationInput
 	if n > 0 {
@@ -69,9 +73,8 @@ func (r runReport) tokens() int {
 	return n
 }
 
-// parseRunReport pulls the runner's report out of its output: the last complete
-// JSON object in the stream that carries a cost. Anything before it is the
-// agent's prose.
+// parseRunReport reads a Claude result object or aggregates OpenCode's JSONL
+// step_finish events. Anything else is prose/tool output, not a cost report.
 //
 // Decoding is what identifies the report — never where its keys happen to sit.
 // An earlier version anchored on the literal `{"is_error"`, which silently
@@ -102,7 +105,55 @@ func parseRunReport(out []byte) (runReport, bool) {
 		}
 		return r, true
 	}
-	return runReport{}, false
+	return parseOpenCodeRunReport(out)
+}
+
+// parseOpenCodeRunReport sums the per-step usage events emitted by
+// `opencode run --format json`. OpenCode Go's cost is API-equivalent usage on a
+// subscription, not a marginal bill; recording it beside tokens keeps the Go
+// allowance visible without calling subscription usage a dollar charge.
+func parseOpenCodeRunReport(out []byte) (runReport, bool) {
+	type usage struct {
+		Total     int `json:"total"`
+		Input     int `json:"input"`
+		Output    int `json:"output"`
+		Reasoning int `json:"reasoning"`
+		Cache     struct {
+			Read  int `json:"read"`
+			Write int `json:"write"`
+		} `json:"cache"`
+	}
+	type event struct {
+		Type string `json:"type"`
+		Part struct {
+			Cost   float64 `json:"cost"`
+			Tokens usage   `json:"tokens"`
+		} `json:"part"`
+	}
+	var report runReport
+	found := false
+	for _, line := range bytes.Split(out, []byte{'\n'}) {
+		var ev event
+		if json.Unmarshal(line, &ev) != nil || ev.Type != "step_finish" {
+			continue
+		}
+		u := ev.Part.Tokens
+		if ev.Part.Cost == 0 && u.Total == 0 && u.Input == 0 && u.Output == 0 && u.Cache.Read == 0 && u.Cache.Write == 0 {
+			continue
+		}
+		found = true
+		report.TotalCostUSD += ev.Part.Cost
+		report.NumTurns++
+		if u.Total > 0 {
+			report.ReportedTokens += u.Total
+		} else {
+			report.Usage.InputTokens += u.Input + u.Reasoning
+			report.Usage.OutputTokens += u.Output
+			report.Usage.CacheReadInput += u.Cache.Read
+			report.Usage.CacheCreationInput += u.Cache.Write
+		}
+	}
+	return report, found
 }
 
 // withAgent replaces FLYWHEEL_AGENT in env, so attribution comes from the
@@ -130,12 +181,16 @@ func withAgent(env []string, name string) []string {
 // coordinator's shell rather than to the assignment is exactly the attribution
 // bug the ADR 0003 log exists to prevent.
 func logSpend(repoPath string, a Assignment, r runReport) error {
-	cmd := inDir(repoPath, "tools/flywheel/guard.sh", "log", "bead.cost",
-		"bead="+a.Bead,
-		"usd="+strconv.FormatFloat(r.TotalCostUSD, 'f', 4, 64),
-		"tokens="+strconv.Itoa(r.tokens()),
-		"turns="+strconv.Itoa(r.NumTurns),
-	)
+	args := []string{"tools/flywheel/guard.sh", "log", "bead.cost",
+		"bead=" + a.Bead,
+		"usd=" + strconv.FormatFloat(r.TotalCostUSD, 'f', 4, 64),
+		"tokens=" + strconv.Itoa(r.tokens()),
+		"turns=" + strconv.Itoa(r.NumTurns),
+	}
+	if a.Runner != "" {
+		args = append(args, "runner="+a.Runner)
+	}
+	cmd := inDir(repoPath, args[0], args[1:]...)
 	cmd.Env = withAgent(cmd.Env, a.Agent)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
