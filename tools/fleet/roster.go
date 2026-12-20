@@ -29,9 +29,13 @@ type Roster struct {
 	GitHubOwner string `json:"github_owner,omitempty"`
 	Caps        Caps   `json:"caps"`
 	// Runner is how a builder is invoked (ADR 0010). Omit for the default.
-	Runner Runner  `json:"runner,omitempty"`
-	Repos  []Repo  `json:"repos"`
-	Agents []Agent `json:"agents"`
+	Runner Runner `json:"runner,omitempty"`
+	// Runners are named profiles and Routing picks one per bead (fw-lyv), so
+	// hard work goes to one agent and routine work to a cheaper one.
+	Runners map[string]Runner `json:"runners,omitempty"`
+	Routing Routing           `json:"routing,omitempty"`
+	Repos   []Repo            `json:"repos"`
+	Agents  []Agent           `json:"agents"`
 }
 
 // DefaultGitHubOwner is the fleet's own account, used when a roster does not
@@ -177,7 +181,45 @@ func LoadRoster(path string) (Roster, error) {
 	if r.Caps.ReviewWeightPerNight <= 0 || r.Caps.ConcurrentBuilders <= 0 || r.Caps.ReposPerNight <= 0 {
 		return r, fmt.Errorf("%s: caps must all be positive — see ADR 0006 and 0009", path)
 	}
+	if err := r.checkRunners(); err != nil {
+		return r, fmt.Errorf("%s: %w", path, err)
+	}
 	return r, nil
+}
+
+// checkRunners refuses a routing that names no declared profile — that would
+// silently run every bead on the legacy runner — anything that looks like a
+// credential, because this file is committed to a public repo, and any
+// override of what the spawner sets: GIT_* is stripped on purpose (fw-u6g) and
+// FLYWHEEL_* is the builder's audit identity.
+// ponytail: substring heuristic, not a secret scanner; it catches the obvious paste.
+func (r Roster) checkRunners() error {
+	for _, name := range []string{r.Routing.Default, r.Routing.Mechanical, r.Routing.Heavy} {
+		if _, ok := r.Runners[name]; name != "" && !ok {
+			return fmt.Errorf("routing names runner %q, which runners does not declare", name)
+		}
+	}
+	for name, p := range r.Runners {
+		for k, v := range p.Env {
+			u := strings.ToUpper(k)
+			if strings.HasPrefix(u, "GIT_") || strings.HasPrefix(u, "FLYWHEEL_") {
+				return fmt.Errorf("runner %q sets %s, which the spawner owns", name, k)
+			}
+			uv := strings.ToUpper(v)
+			for _, bad := range []string{"KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH"} {
+				if strings.Contains(u, bad) || strings.Contains(uv, "APIKEY") || strings.Contains(uv, "API_KEY") {
+					return fmt.Errorf("runner %q env %s looks like a credential: they stay out of the roster", name, k)
+				}
+			}
+		}
+		for _, k := range p.UnsetEnv {
+			u := strings.ToUpper(k)
+			if strings.HasPrefix(u, "GIT_") || u == "FLYWHEEL_AGENT" || u == "FLYWHEEL_PROJECT_KEY" || u == "FLYWHEEL_RUN_ID" {
+				return fmt.Errorf("runner %q may not unset spawner-owned %s", name, k)
+			}
+		}
+	}
+	return nil
 }
 
 // normalized migrates an ADR 0006-era caps block to the ADR 0009 weight
@@ -205,14 +247,21 @@ func (r Roster) Repo(name string) (Repo, bool) {
 // the repo, and holds every skill the bead's labels demand.
 //
 // Skill demands come from labels of the form `lang:go` or `skill:jax`; a bead
-// with no such labels can go to any agent with the role.
+// with no such labels can go to any agent with the role. A `skill:` naming a
+// runner profile picks the runner (runnerFor), not the agent.
 func (r Roster) Match(role, repo string, b Bead) []Agent {
+	var want []string
+	for _, s := range requiredSkills(b) {
+		if _, ok := r.Runners[s]; !ok {
+			want = append(want, s)
+		}
+	}
 	var out []Agent
 	for _, a := range r.Agents {
 		if a.Role != role || !a.covers(repo) {
 			continue
 		}
-		if a.hasAll(requiredSkills(b)) {
+		if a.hasAll(want) {
 			out = append(out, a)
 		}
 	}

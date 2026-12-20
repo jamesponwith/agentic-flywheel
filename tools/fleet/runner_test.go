@@ -42,6 +42,18 @@ func TestRunnerEnvOverridesCommandEverywhere(t *testing.T) {
 	if got := (Runner{}).resolved().Cmd; got != "myagent" {
 		t.Errorf("empty runner ignored the override: %q", got)
 	}
+	if got := (Runner{Cmd: "wrapper", Provider: "claude"}).resolved().Provider; got != "" {
+		t.Errorf("command override retained provider %q", got)
+	}
+}
+
+func TestRunnerCommandExpandsWorkspaceRoot(t *testing.T) {
+	t.Setenv("FLYWHEEL_AGENT_CMD", "")
+	t.Setenv("FLYWHEEL_WORKSPACE", "/workspace/james")
+	r := Runner{Cmd: "$FLYWHEEL_WORKSPACE/agentic-flywheel/tools/flywheel/opencode-router-runner.sh"}
+	if got, want := r.resolved().Cmd, "/workspace/james/agentic-flywheel/tools/flywheel/opencode-router-runner.sh"; got != want {
+		t.Errorf("cmd = %q, want %q", got, want)
+	}
 }
 
 func TestRunnerStdinDefaultsToQuiet(t *testing.T) {
@@ -63,5 +75,51 @@ func TestRunnerDefaultsFillPartialDeclarations(t *testing.T) {
 	r := Runner{Cmd: "myagent"}.resolved()
 	if r.Cmd != "myagent" || len(r.Args) == 0 {
 		t.Errorf("partial runner not filled: %+v", r)
+	}
+}
+
+func TestRunnerEnvironmentScrubsProviderCredentials(t *testing.T) {
+	r := Runner{
+		Env:      map[string]string{"OPENCODE_CONFIG_CONTENT": "router config"},
+		UnsetEnv: []string{"OPENCODE_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "FLYWHEEL_BLACKBIRD_TOKEN"},
+	}
+	got := strings.Join(r.environment([]string{
+		"PATH=/bin", "OPENCODE_API_KEY=go-secret", "ANTHROPIC_API_KEY=api-secret", "ANTHROPIC_AUTH_TOKEN=auth-secret",
+		"CLAUDE_CODE_OAUTH_TOKEN=oauth-secret",
+		"FLYWHEEL_BLACKBIRD_TOKEN=bb-secret", "FLYWHEEL_AGENT=fleet/builder-claude",
+		"FLYWHEEL_RUN_ID=fw-x-1",
+	}), "\n")
+	for _, secret := range []string{"OPENCODE_API_KEY=", "ANTHROPIC_API_KEY=", "ANTHROPIC_AUTH_TOKEN=", "CLAUDE_CODE_OAUTH_TOKEN=", "FLYWHEEL_BLACKBIRD_TOKEN="} {
+		if strings.Contains(got, secret) {
+			t.Errorf("runner environment retained %q", secret)
+		}
+	}
+	for _, keep := range []string{"PATH=/bin", "FLYWHEEL_AGENT=fleet/builder-claude", "FLYWHEEL_RUN_ID=fw-x-1", "OPENCODE_CONFIG_CONTENT=router config"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("runner environment dropped %q", keep)
+		}
+	}
+}
+
+func TestRunnerProviderClassification(t *testing.T) {
+	tests := []struct {
+		name       string
+		runner     Runner
+		wantClaude bool
+		wantCLI    bool
+	}{
+		{"direct Claude CLI", Runner{Cmd: "claude"}, true, true},
+		{"Claude wrapper", Runner{Cmd: "tools/flywheel/claude-max-runner.sh", Provider: "claude"}, true, false},
+		{"OpenCode Go", Runner{Cmd: "opencode", Provider: "opencode"}, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.runner.isClaude(); got != tt.wantClaude {
+				t.Errorf("isClaude = %v, want %v", got, tt.wantClaude)
+			}
+			if got := tt.runner.isClaudeCLI(); got != tt.wantCLI {
+				t.Errorf("isClaudeCLI = %v, want %v", got, tt.wantCLI)
+			}
+		})
 	}
 }

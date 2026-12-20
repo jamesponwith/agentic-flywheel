@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -139,11 +140,24 @@ func decodeBeads(b []byte) ([]Bead, error) {
 }
 
 func (c bdClient) setMetadata(id string, md map[string]string) error {
-	b, err := json.Marshal(md)
-	if err != nil {
-		return err
+	// `--metadata` cannot be combined with the explicit set/unset flags that
+	// bd requires to remove stale keys. Use repeatable field operations so
+	// release/reclaim never leaves an expired subscription lease attached.
+	args := []string{"update", id}
+	keys := make([]string, 0, len(md))
+	for key := range md {
+		keys = append(keys, key)
 	}
-	_, err = c.run(c.dir, "update", id, "--metadata", string(b))
+	sort.Strings(keys)
+	for _, key := range keys {
+		args = append(args, "--set-metadata", key+"="+md[key])
+	}
+	for _, key := range []string{leaseHolderKey, leaseExpiresKey} {
+		if _, ok := md[key]; !ok {
+			args = append(args, "--unset-metadata", key)
+		}
+	}
+	_, err := c.run(c.dir, args...)
 	return err
 }
 

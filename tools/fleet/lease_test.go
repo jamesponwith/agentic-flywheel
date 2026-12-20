@@ -61,15 +61,28 @@ func (f *fakeBD) run(dir string, args ...string) ([]byte, error) {
 		return j, nil
 	case "update":
 		b := f.beads[args[1]]
-		switch args[2] {
-		case "--claim":
-			b.Status = "in_progress"
-		case "--metadata":
-			var md map[string]string
-			_ = json.Unmarshal([]byte(args[3]), &md)
-			b.Metadata = md
-		case "--status":
-			b.Status = args[3]
+		for i := 2; i < len(args); i++ {
+			switch args[i] {
+			case "--claim":
+				b.Status = "in_progress"
+			case "--metadata":
+				var md map[string]string
+				_ = json.Unmarshal([]byte(args[i+1]), &md)
+				b.Metadata = md
+				i++
+			case "--set-metadata":
+				k, v, ok := strings.Cut(args[i+1], "=")
+				if ok {
+					b.Metadata[k] = v
+				}
+				i++
+			case "--unset-metadata":
+				delete(b.Metadata, args[i+1])
+				i++
+			case "--status":
+				b.Status = args[i+1]
+				i++
+			}
 		}
 		return []byte("{}"), nil
 	case "note":
@@ -194,6 +207,20 @@ func TestReleaseClearsLeaseAndRefusesOthers(t *testing.T) {
 	}
 	if md["other"] != "keep" {
 		t.Error("release clobbered unrelated metadata")
+	}
+}
+
+func TestSetMetadataExplicitlyUnsetsMissingLeaseFields(t *testing.T) {
+	f := newFake(Bead{ID: "x-1", Status: "in_progress", Metadata: map[string]string{
+		leaseHolderKey: "a", leaseExpiresKey: base.Add(time.Hour).Format(time.RFC3339), "other": "keep"}})
+	if err := (bdClient{dir: ".", run: f.run}).setMetadata("x-1", map[string]string{"other": "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	call := f.calls[len(f.calls)-1]
+	for _, want := range []string{"--set-metadata other=keep", "--unset-metadata lease_holder", "--unset-metadata lease_expires"} {
+		if !strings.Contains(call, want) {
+			t.Errorf("bd update args %q do not include %q", call, want)
+		}
 	}
 }
 

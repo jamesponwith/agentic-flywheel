@@ -1,0 +1,111 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "fleet-router/kimi-k2.7-code",
+  "small_model": "fleet-router/glm-5.3-flash",
+  "enabled_providers": ["fleet-router"],
+  "share": "disabled",
+  "autoupdate": false,
+  "instructions": ["AGENTS.md", "CLAUDE.md", ".claude/skills/flywheel-next/SKILL.md"],
+  "command": {
+    "flywheel-next": {
+      "description": "Run one claimed bead through the fleet workflow",
+      "template": "Read and follow .claude/skills/flywheel-next/SKILL.md for bead $ARGUMENTS. Read .flywheel/run-context.json before editing. Work only that bead in this worktree. Do not push or open a PR.",
+      "agent": "build"
+    }
+  },
+  "provider": {
+    "fleet-router": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Agentic Fleet Router",
+      "options": {
+        "baseURL": "http://127.0.0.1:8484/v1",
+        "headers": {
+          "User-Agent": "agentic-flywheel-opencode/1.0",
+          "X-Opencode-Session": "{env:FLYWHEEL_RUN_ID}"
+        }
+      },
+      "models": {
+        "kimi-k2.7-code": {
+          "name": "Kimi K2.7 Code",
+          "cost": {"input": 0.95, "output": 4.00, "cache_read": 0.19},
+          "limit": {"context": 128000, "output": 16384}
+        },
+        "glm-5.3-flash": {
+          "name": "GLM-5.3 Flash",
+          "cost": {"input": 0.15, "output": 0.50, "cache_read": 0.03},
+          "limit": {"context": 65536, "output": 8192}
+        },
+        "grok-4.7": {
+          "name": "Grok 4.7",
+          "cost": {"input": 0, "output": 0, "cache_read": 0},
+          "limit": {"context": 500000, "output": 16384}
+        }
+      }
+    }
+  },
+  "permission": {
+    "*": "deny",
+    "read": {
+      "*": "allow",
+      "*.env": "deny",
+      "*.env.*": "deny",
+      "~/.claude/**": "deny",
+      "~/.ssh/**": "deny",
+      "~/.local/state/flywheel/**": "deny",
+      "~/.config/opencode/**": "deny",
+      "~/.local/share/opencode/**": "deny"
+    },
+    "edit": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "bash": {
+      "*": "deny",
+      "pwd*": "allow",
+      "ls *": "allow",
+      "bd *": "allow",
+      "git status*": "allow",
+      "git diff*": "allow",
+      "git log*": "allow",
+      "git rev-parse*": "allow",
+      "git branch*": "allow",
+      "git worktree*": "allow",
+      "git show*": "allow",
+      "git add*": "allow",
+      "git commit*": "allow",
+      "gofmt*": "allow",
+      "go test*": "allow",
+      "go vet*": "allow",
+      "go build*": "allow",
+      "lefthook run*": "allow",
+      "tools/flywheel/guard.sh check*": "allow",
+      "tools/flywheel/guard.sh log*": "allow",
+      "tools/flywheel/guard.sh finding*": "allow",
+      "tools/flywheel/guard.sh status*": "allow",
+      "uv run pytest*": "allow",
+      "uv run ruff*": "allow",
+      "git push*": "deny",
+      "gh *": "deny",
+      "git tag*": "deny",
+      "rm -rf*": "deny",
+      "git reset --hard*": "deny",
+      "git clean*": "deny",
+      "launchctl*": "deny",
+      "systemctl*": "deny",
+      "brew services*": "deny",
+      "security*": "deny",
+      "env*": "deny",
+      "printenv*": "deny",
+      "python*": "deny",
+      "node*": "deny",
+      "ruby*": "deny",
+      "perl*": "deny",
+      "tools/flywheel/guard.sh stop*": "deny",
+      "tools/flywheel/guard.sh resume*": "deny"
+    },
+    "external_directory": "deny",
+    "webfetch": "deny",
+    "websearch": "deny",
+    "question": "deny",
+    "task": "deny"
+  }
+}

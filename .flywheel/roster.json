@@ -1,23 +1,108 @@
 {
   "_caps_note": "concurrent_builders is now a CEILING, not a fixed width: Run sizes the fleet to the number of distinct repos with ready work, so it never spawns a builder there is nothing for. Two bounds hold it. Globally the ceiling, because every builder draws on ONE account quota \u2014 two of them emptied a session window in 29 minutes. And per repo exactly one, which is the bound that matters: blackbird keys reservations by project_key, so builders in DIFFERENT repos cannot collide, and serialising per repo keeps every builder solo in its own repo rather than re-arming the reservation requirement that cost three runs (fw-k8f). repos_per_night is the roster size, so a night can reach every repo that has work.",
   "_comment": "The fleet's constitution. Repo paths are relative to workspace_root ($FLYWHEEL_WORKSPACE, or ~/Workspace) so the roster is portable and says nothing about the host. Caps derive from review capacity, not compute (ADR 0006). Readable in ten seconds, diffable in review \u2014 keep it that way.",
-  "workspace_root": "~/Workspace",
-  "_runner": "How a builder is invoked (ADR 0010). The agent is a role, not a product \u2014 swap cmd/args for a different CLI, or set FLYWHEEL_AGENT_CMD to override everywhere including shell hooks. Args here REPLACE the built-in default rather than extending it, so a runner that omits its cost flag reports no spend and every run lands UNMEASURED \u2014 keep --output-format json, or whatever the swapped-in agent calls it.",
-  "runner": {
-    "cmd": "claude",
-    "args": [
-      "-p",
-      "{prompt}",
-      "--output-format",
-      "json"
-    ],
-    "stdin": "none"
+  "workspace_root": "",
+  "_runner": "Legacy fallback runner (ADR 0010). Named profiles route per bead; FLYWHEEL_AGENT_CMD remains a whole-fleet debug override.",
+  "_runners": "fw-lyv. Subscriptions are primary: w:1 OpenCode Go GLM Flash, w:2/default OpenCode Go Kimi K2.7 Code, w:3 first-party Claude Max, skill:grok Grok 4.7 through the router. OpenAI subscription work stays in the Codex CLI once logged in. The router tries OpenCode Go, then the xAI subscription, then cold Ollama. skill: labels override weight. The router holds provider credentials. Runners scrub sibling credentials. OpenCode denies push/PR and secret reads (ADR 0003).",
+  "runners": {
+    "claude": {
+      "provider": "claude",
+      "cmd": "$FLYWHEEL_WORKSPACE/agentic-flywheel/tools/flywheel/claude-max-runner.sh",
+      "args": [
+        "-p",
+        "{prompt}",
+        "--output-format",
+        "json"
+      ],
+      "stdin": "none",
+      "unset_env": [
+        "OPENCODE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "FLYWHEEL_BLACKBIRD_TOKEN"
+      ]
+    },
+    "opencode": {
+      "provider": "opencode",
+      "cmd": "$FLYWHEEL_WORKSPACE/agentic-flywheel/tools/flywheel/opencode-router-runner.sh",
+      "args": [
+        "kimi-k2.7-code",
+        "{prompt}"
+      ],
+      "stdin": "none",
+      "env": {
+        "FLEET_ROUTER_BASE_URL": "http://127.0.0.1:8484/v1"
+      },
+      "unset_env": [
+        "OPENCODE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "FLYWHEEL_BLACKBIRD_TOKEN"
+      ]
+    },
+    "opencode-fast": {
+      "provider": "opencode",
+      "cmd": "$FLYWHEEL_WORKSPACE/agentic-flywheel/tools/flywheel/opencode-router-runner.sh",
+      "args": [
+        "glm-5.3-flash",
+        "{prompt}"
+      ],
+      "stdin": "none",
+      "env": {
+        "FLEET_ROUTER_BASE_URL": "http://127.0.0.1:8484/v1"
+      },
+      "unset_env": [
+        "OPENCODE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "FLYWHEEL_BLACKBIRD_TOKEN"
+      ]
+    },
+    "grok": {
+      "provider": "opencode",
+      "cmd": "$FLYWHEEL_WORKSPACE/agentic-flywheel/tools/flywheel/opencode-router-runner.sh",
+      "args": [
+        "grok-4.7",
+        "{prompt}"
+      ],
+      "stdin": "none",
+      "env": {
+        "FLEET_ROUTER_BASE_URL": "http://127.0.0.1:8484/v1"
+      },
+      "unset_env": [
+        "OPENCODE_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+        "FLYWHEEL_BLACKBIRD_TOKEN"
+      ]
+    }
+  },
+  "routing": {
+    "default": "opencode",
+    "mechanical": "opencode-fast",
+    "heavy": "claude"
   },
   "caps": {
     "review_weight_per_night": 10,
     "concurrent_builders": 5,
     "repos_per_night": 5,
-    "_quota": "The account is a Max subscription. It bills no marginal dollar, so the usd the runner reports is API-equivalent valuation and a measurement only \u2014 there is deliberately no dollar limit anywhere in this file. The real limit is a usage window, and the account states no remaining balance, so nothing here can pace against it in advance. What it does state is the moment the quota returns, in the 429 itself; the fleet records that and waits exactly that long (quotahold.go). window_hours is only how far back 'recent usage' is reported.",
+    "_quota": "Claude Max, OpenCode Go, and the OpenAI/Codex subscription are separate limits. Ollama is not a standing provider: start it only after a subscription 429/5xx, when local compute is an acceptable trade. The roster does not guess remaining balances. window_hours is a reporting window, not a spend cap.",
     "quota": {
       "window_hours": 8
     }

@@ -96,6 +96,11 @@ func TestConformanceKilledAgentIsReclaimed(t *testing.T) {
 	if len(got) != 1 || got[0].ID != id || got[0].Holder != "fleet/builder-dead" {
 		t.Fatalf("reclaim = %+v, want the dead agent's bead", got)
 	}
+	if b, err := liveLeaser(dir, time.Now()).bd.show(id); err != nil {
+		t.Fatal(err)
+	} else if _, _, ok := b.Lease(); ok {
+		t.Errorf("reclaimed bead still has stale lease metadata: %+v", b.Metadata)
+	}
 
 	// It must be genuinely re-allocatable, not merely re-labelled.
 	ready := bdIn(t, dir, "ready", "--json")
@@ -110,6 +115,28 @@ func TestConformanceKilledAgentIsReclaimed(t *testing.T) {
 	show := bdIn(t, dir, "show", id)
 	if !strings.Contains(show, "Lease reclaimed") || !strings.Contains(show, "fleet/builder-dead") {
 		t.Errorf("no note naming who dropped it; next agent will not know about the stale worktree:\n%s", show)
+	}
+}
+
+func TestConformanceReleasedLeaseIsRemoved(t *testing.T) {
+	dir := scratchRepo(t)
+	id := newBead(t, dir, "work the builder gives back")
+	l := liveLeaser(dir, time.Now())
+	if err := l.Claim(id, "fleet/builder", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(id, "fleet/builder"); err != nil {
+		t.Fatal(err)
+	}
+	b, err := l.bd.show(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := b.Lease(); ok {
+		t.Fatalf("released bead still has lease metadata: %+v", b.Metadata)
+	}
+	if b.Status != "in_progress" {
+		t.Errorf("release changed bead status to %q, want in_progress", b.Status)
 	}
 }
 

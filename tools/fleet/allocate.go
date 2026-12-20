@@ -21,6 +21,9 @@ type Assignment struct {
 	Title  string `json:"title"`
 	Agent  string `json:"agent"`
 	Weight int    `json:"weight"`
+	// Runner is the profile the bead runs under (fw-lyv); empty is the legacy
+	// single runner.
+	Runner string `json:"runner,omitempty"`
 }
 
 type Declined struct {
@@ -164,6 +167,7 @@ func AllocateWithLoad(r Roster, open openClient, load reviewLoad, now time.Time)
 			}
 			plan.Assignments = append(plan.Assignments, Assignment{
 				Repo: repo.Name, Bead: b.ID, Title: b.Title, Agent: agents[0].Name, Weight: w,
+				Runner: r.runnerFor(b),
 			})
 			reposUsed[repo.Name] = true
 		}

@@ -27,6 +27,7 @@ type Builder struct {
 	Bead     string        `json:"bead"`
 	Repo     string        `json:"repo"`
 	Agent    string        `json:"agent"`
+	Runner   string        `json:"runner,omitempty"`
 	Worktree string        `json:"worktree"`
 	Started  time.Time     `json:"started"`
 	Took     time.Duration `json:"took"`
@@ -162,7 +163,11 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 				defer func() { <-slot }()
 			}
 
-			b := Builder{Bead: a.Bead, Repo: a.Repo, Agent: a.Agent, Started: time.Now()}
+			b := Builder{Bead: a.Bead, Repo: a.Repo, Agent: a.Agent, Runner: a.Runner, Started: time.Now()}
+			bo := opts
+			if a.Runner != "" {
+				bo.Runner = r.profile(a.Runner)
+			}
 			repo, ok := r.Repo(a.Repo)
 			if !ok {
 				b.Outcome, b.Detail = "error", "repo not in roster"
@@ -180,7 +185,9 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 				out[i] = b
 				return
 			}
-			if held {
+			// The hold is Claude Max's quota; it must not idle OpenCode Go work.
+			quotaBound := bo.Runner.holdsQuota()
+			if held && quotaBound {
 				b.Outcome = "skipped"
 				b.Detail = fmt.Sprintf("account quota returns %s (in %s) — not dispatched; %s",
 					heldTo.Local().Format("15:04 MST"), time.Until(heldTo).Round(time.Minute), heldWhy)
@@ -190,7 +197,7 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 			quota.Lock()
 			hit, when := quota.hit, quota.when
 			quota.Unlock()
-			if hit {
+			if hit && quotaBound {
 				b.Outcome = "skipped"
 				b.Detail = "account out of quota — not dispatched"
 				if when != "" {
@@ -214,7 +221,7 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 				return
 			}
 			defer coordRelease()
-			res := build(repo, a, opts)
+			res := build(repo, a, bo)
 			if res.RateLimited {
 				quota.Lock()
 				if !quota.hit {
@@ -240,7 +247,7 @@ func Run(r Roster, plan Plan, opts RunOpts) ([]Builder, error) {
 
 // build runs one builder to completion in its own worktree.
 func build(repo Repo, a Assignment, opts RunOpts) Builder {
-	b := Builder{Bead: a.Bead, Repo: a.Repo, Agent: a.Agent, Started: time.Now()}
+	b := Builder{Bead: a.Bead, Repo: a.Repo, Agent: a.Agent, Runner: a.Runner, Started: time.Now()}
 	wt := filepath.Join(filepath.Dir(repo.Path), fmt.Sprintf("%s-%s", repo.Name, a.Bead))
 	b.Worktree = wt
 
@@ -316,12 +323,12 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
 	prompt := fmt.Sprintf("/flywheel-next %s", a.Bead)
 	runner := opts.Runner.resolved()
 	args := runner.argv(prompt)
-	if opts.MaxTurns > 0 && runner.Cmd == "claude" {
+	if opts.MaxTurns > 0 && runner.isClaudeCLI() {
 		// A turn cap is not a universal concept; only pass it to a CLI known
 		// to have one. The wall-clock cap bounds every runner regardless.
 		args = append(args, "--max-turns", fmt.Sprint(opts.MaxTurns))
 	}
-	if runner.Cmd == "claude" {
+	if runner.isClaudeCLI() {
 		args = append(args, "--disallowed-tools", unattendedDenials)
 	}
 	cmd := exec.CommandContext(ctx, runner.Cmd, args...)
@@ -366,9 +373,12 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
 	// scopes reads to the worktree and ADR 0003 forbids agents reading secrets
 	// anyway. The coordinator is under neither constraint, so it hands the
 	// identity over rather than sending the builder to look for it (fw-eoi).
-	cmd.Env = withIdentity(
-		append(withAgent(hermeticEnv(), a.Agent), "FLYWHEEL_PROJECT_KEY="+repo.Path),
+	baseEnv := withIdentity(
+		append(withAgent(hermeticEnv(), a.Agent),
+			"FLYWHEEL_PROJECT_KEY="+repo.Path,
+			"FLYWHEEL_RUN_ID="+fmt.Sprintf("%s-%d-%d", a.Bead, os.Getpid(), b.Started.UnixNano())),
 		repo.Name)
+	cmd.Env = runner.environment(baseEnv)
 
 	// Poll the kill switch while the builder runs. Without this the switch only
 	// gated ALLOCATION: a human pulling it at 2am would watch every in-flight
@@ -527,8 +537,8 @@ func Digest(bs []Builder) string {
 	fmt.Fprintf(&sb, "%d builder(s): %d green, %d no-op, %d abandoned, %d timeout, %d error, %d skipped\n",
 		len(bs), counts["green"], counts["no-op"], counts["abandoned"], counts["timeout"], counts["error"], counts["skipped"])
 	for _, b := range bs {
-		fmt.Fprintf(&sb, "  %-22s %-12s %-10s %-8s %s\n",
-			b.Repo, b.Bead, b.Outcome, b.Took.Round(time.Second), b.Detail)
+		fmt.Fprintf(&sb, "  %-22s %-12s %-14s %-10s %-8s %s\n",
+			b.Repo, b.Bead, b.Runner, b.Outcome, b.Took.Round(time.Second), b.Detail)
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }
