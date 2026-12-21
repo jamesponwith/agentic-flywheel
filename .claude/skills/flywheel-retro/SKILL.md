@@ -1,6 +1,6 @@
 ---
 name: flywheel-retro
-description: Read the flywheel's own history — DORA and agent metrics, closed beads, the review ledger, bypass counts, incidents — and propose what to do next as a short retro plus a list of candidate beads. Use monthly, or when asked to "run the retro" or "what should I work on next". Proposes; the human approves.
+description: Read the flywheel's own history — DORA and agent metrics, closed beads, the review ledger, bypass counts, incidents — and propose what to do next as a short retro plus a list of candidate beads, always ending with a New checks section. Use monthly, or when asked to "run the retro" or "what should I work on next". Proposes; the human approves.
 ---
 
 # flywheel-retro
@@ -43,10 +43,31 @@ and what should change. Three questions:
 3. **What is the loop not seeing?** The metrics only measure what was
    instrumented. What went wrong this month that no number caught?
 
+## Every retro proposes at least one new check
+
+A failure that has been written down but has no check will happen again.
+The cheapest fix is in the environment, and the strongest is one that fails
+the build. Prose that an agent may forget is the weakest (ai-laws, laws 2
+and 4). So:
+
+- Read the failures: refusals and skipped gates in `.flywheel/agent-log.jsonl`,
+  accepted high and medium findings in `.flywheel/review.jsonl`, and any review
+  comment that comes up more than once. Skip records from `test/` and `*-probe`
+  agents, which are drills. A refusal is a check that worked, so it counts only
+  when the same refusal hits a real builder twice.
+- For each failure that happened twice, name the check that would have caught
+  it. In order of preference: a type, a lint rule, a test, a CI step, a hook.
+  Use a CLAUDE.md line only as a last resort, and say why nothing stronger
+  works.
+- End with a **New checks** section. Either it holds at least one candidate
+  bead, or it says "none, because …" and names what you read. An empty section
+  is not allowed.
+
 ## Propose beads, don't create them
 
 Output a short retro document — half a page, not a dashboard — and a list of
-candidate beads with titles, one-line rationales, and priorities.
+candidate beads with titles, one-line rationales, and priorities. The list
+ends with the **New checks** section.
 
 Then stop. The human picks. Proposing ten and having two accepted is a good
 month; creating ten unasked is how a board becomes noise nobody trusts.
