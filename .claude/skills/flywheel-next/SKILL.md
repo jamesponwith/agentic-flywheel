@@ -162,7 +162,7 @@ working around that refusal is a step-8 escalation, not an obstacle.
 ## 6. Run the gate
 
 The full local gate, exactly as a human would: pre-commit hooks (fmt, vet, short
-tests), then the complete suite, then the pre-push review.
+tests), then the complete suite. Review comes next, in 6a.
 
 **Never bypass a failing gate.** `--no-verify` is not available to you. A red
 gate you cannot make green is a step-8 outcome, not a step-7 one.

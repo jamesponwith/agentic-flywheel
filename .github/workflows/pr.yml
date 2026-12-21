@@ -33,6 +33,9 @@ jobs:
       - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race ./...
+      # `go build ./tools/fleet` writes ./fleet. A root fleet/ directory once made
+      # that fail while vet and test stayed green (fw-oef.10); this is the check.
+      - run: go build ./tools/fleet && rm fleet
       # git exports GIT_DIR and GIT_INDEX_FILE to its hooks, so a test that
       # shells out to git without a hermetic env acts on the real repository
       # and exits 128. That fails only under the pre-commit gate and passes by
