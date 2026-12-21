@@ -1,0 +1,347 @@
+diff --git a/tools/fleet/run.go b/tools/fleet/run.go
+index 8e4e366..0983db0 100644
+--- a/tools/fleet/run.go
++++ b/tools/fleet/run.go
+@@ -13,6 +13,7 @@ package main
+ import (
+ 	"context"
+ 	"fmt"
++	"io"
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+@@ -29,23 +30,33 @@ type Builder struct {
+ 	Worktree string        `json:"worktree"`
+ 	Started  time.Time     `json:"started"`
+ 	Took     time.Duration `json:"took"`
+-	Outcome  string        `json:"outcome"` // green | abandoned | timeout | error | skipped
++	Outcome  string        `json:"outcome"` // green | no-op | abandoned | timeout | error | skipped
++	Commits  int           `json:"commits"` // evidence: green requires > 0
++	USD      float64       `json:"usd"`     // 0 with Measured false means unmeasured, not free
++	Tokens   int           `json:"tokens"`
++	Turns    int           `json:"turns"`
+ 	Detail   string        `json:"detail"`
+ }
+ 
+ // RunOpts bounds a night. Every field here exists because something without it
+ // would be unbounded.
+ type RunOpts struct {
+-	Execute     bool          // false = plan only; the default is not to act
+-	PerBuilder  time.Duration // wall-clock cap per builder
+-	MaxTurns    int           // agent turn cap, so a confused builder stops
++	Execute    bool          // false = plan only; the default is not to act
++	PerBuilder time.Duration // wall-clock cap per builder
++	// MaxTurns stops a confused builder circling. It is NOT the real bound —
++	// wall-clock is. Run 6 hit 60 turns after 14 minutes of genuine work and
++	// lost all of it, because reserve, design, write, test, gate, commit, push
++	// and PR do not fit in 60 turns. Set it high enough that only a loop trips
++	// it, and let PerBuilder be what actually bounds a run.
++	MaxTurns int
++
+ 	Concurrency int
+ 	LogDir      string
+ 	Runner      Runner // how to invoke an agent (ADR 0010)
+ }
+ 
+ func DefaultRunOpts() RunOpts {
+-	return RunOpts{PerBuilder: 25 * time.Minute, MaxTurns: 60, Concurrency: 3, LogDir: ".flywheel/runs"}
++	return RunOpts{PerBuilder: 35 * time.Minute, MaxTurns: 300, Concurrency: 3, LogDir: ".flywheel/runs"}
+ }
+ 
+ // Run executes a plan. It re-checks the kill switch before every builder, not
+@@ -104,6 +115,12 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
+ 	wt := filepath.Join(filepath.Dir(repo.Path), fmt.Sprintf("%s-%s", repo.Name, a.Bead))
+ 	b.Worktree = wt
+ 
++	// Record the exact commit the worktree starts from. Counting against main
++	// would credit the builder with whatever its base branch already carried —
++	// the first attempt at this check would have called a no-op green because
++	// the worktree was cut from a feature branch, not from main.
++	base := headOf(repo.Path)
++
+ 	// Worktree first: if this fails, nothing has been claimed or edited.
+ 	if err := git2(repo.Path, "worktree", "add", "-b", "bead/"+a.Bead, wt); err != nil {
+ 		b.Outcome, b.Detail = "error", "worktree: "+err.Error()
+@@ -115,6 +132,26 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
+ 		_ = git2(repo.Path, "worktree", "remove", "--force", wt)
+ 	}()
+ 
++	// blackbird ties a name to its FIRST registration token, permanently. A
++	// run that registers <repo>/builder and drops the token burns that name —
++	// every later run gets UNAUTHENTICATED and invents <repo>/builder-<bead>
++	// instead, fragmenting the audit trail one identity at a time (fw-t7d).
++	// So the token lives in XDG state, outside every repo, keyed by the stable
++	// name, and the skill is told to reuse it.
++	if home, err := os.UserHomeDir(); err == nil {
++		state := os.Getenv("XDG_STATE_HOME")
++		if state == "" {
++			state = filepath.Join(home, ".local", "state")
++		}
++		_ = os.MkdirAll(filepath.Join(state, "flywheel"), 0o700)
++	}
++
++	// Write the builder's identity where guard.sh can read it without an
++	// env-prefixed invocation the allowlist cannot match.
++	if err := os.MkdirAll(filepath.Join(wt, ".flywheel"), 0o755); err == nil {
++		_ = os.WriteFile(filepath.Join(wt, ".flywheel", "agent"), []byte(a.Agent+"\n"), 0o644)
++	}
++
+ 	ctx, cancel := context.WithTimeout(context.Background(), opts.PerBuilder)
+ 	defer cancel()
+ 
+@@ -146,13 +183,61 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
+ 		}
+ 	}
+ 	cmd.Dir = wt
+-	cmd.Stdout = logFile
++	// Tee: the log file stays the human artifact, and the buffer lets us read
++	// the runner's cost report out of the same stream.
++	var captured strings.Builder
++	cmd.Stdout = io.MultiWriter(logFile, &captured)
+ 	cmd.Stderr = logFile
+-	cmd.Env = append(os.Environ(), "FLYWHEEL_AGENT="+a.Agent)
++	// Scrub any inherited FLYWHEEL_AGENT before setting this builder's own.
++	// The last run reported its audit entries under a name inherited from the
++	// parent shell rather than its assigned one — attribution in the ADR 0003
++	// log has to come from the assignment, not from whatever the environment
++	// happened to carry.
++	// hermeticEnv, not os.Environ: a builder that inherited GIT_DIR would edit
++	// the spawner's repository from inside its own worktree.
++	env := hermeticEnv()
++	clean := env[:0]
++	for _, kv := range env {
++		if !strings.HasPrefix(kv, "FLYWHEEL_AGENT=") {
++			clean = append(clean, kv)
++		}
++	}
++	// Hand the builder the canonical project_key rather than letting it derive
++	// one. A builder resolving its own path can disagree with the coordinator
++	// under a symlink, and two agents on different keys never conflict.
++	cmd.Env = append(clean, "FLYWHEEL_AGENT="+a.Agent, "FLYWHEEL_PROJECT_KEY="+repo.Path)
++
++	// Poll the kill switch while the builder runs. Without this the switch only
++	// gated ALLOCATION: a human pulling it at 2am would watch every in-flight
++	// builder run to completion, which is not what a kill switch is for.
++	done := make(chan struct{})
++	go func() {
++		t := time.NewTicker(5 * time.Second)
++		defer t.Stop()
++		for {
++			select {
++			case <-done:
++				return
++			case <-t.C:
++				if _, halted := stopped([]string{repo.Path}); halted {
++					cancel() // kills the child via the context
++					return
++				}
++			}
++		}
++	}()
+ 
+ 	runErr := cmd.Run()
++	close(done)
+ 	b.Took = time.Since(b.Started)
+ 
++	// Exit 0 is NOT success. The first live run blocked on permissions, did
++	// nothing, explained itself clearly, and exited 0 — and was reported as
++	// green. A builder that produced no commits produced no work, whatever its
++	// exit code says, and calling that green is the same class of lie as an
++	// empty review ledger reading as "no findings".
++	commits := commitsSince(repo.Path, base, "bead/"+a.Bead)
++
+ 	switch {
+ 	case ctx.Err() == context.DeadlineExceeded:
+ 		b.Outcome = "timeout"
+@@ -160,17 +245,94 @@ func build(repo Repo, a Assignment, opts RunOpts) Builder {
+ 	case runErr != nil:
+ 		b.Outcome = "abandoned"
+ 		b.Detail = fmt.Sprintf("%v — see %s", runErr, logPath)
++	case commits == 0:
++		b.Outcome = "no-op"
++		b.Detail = fmt.Sprintf("agent exited cleanly but committed nothing — read %s before trusting this", logPath)
+ 	default:
+ 		b.Outcome = "green"
+-		b.Detail = "see " + logPath
++		b.Detail = fmt.Sprintf("%d commit(s), see %s", commits, logPath)
++	}
++	// NOTE: the merge slot is deliberately NOT taken here. It used to be, and it
++	// did nothing — this point is after cmd.Run(), and the agent pushes inside
++	// its own run, so the slot was acquired and released around an
++	// already-pushed branch. Traced: push at …123.813, acquire at …124.635. It
++	// cost up to ten minutes of uncancellable wall clock per green builder and
++	// prevented no race at all.
++	//
++	// The push happens in the agent, so the agent holds the slot:
++	// /flywheel-next step 7 acquires before pushing and releases after.
++
++	// Record what it cost, from the runner's own report — never an estimate.
++	// A runner that reports nothing leaves the run unmeasured, which cost.go
++	// renders as "unmeasured" rather than as free.
++	if rep, ok := parseRunReport([]byte(captured.String())); ok {
++		b.USD, b.Tokens, b.Turns = rep.TotalCostUSD, rep.tokens(), rep.NumTurns
++		_ = logSpend(repo.Path, a, rep)
++	}
++
++	b.Commits = commits
++
++	// fw-lb8.7: a builder killed by the turn cap or wall-clock never runs the
++	// skill's abandon path, so the bead stays in_progress with no lease — and
++	// reclaim deliberately refuses unleased in-progress beads, because that
++	// rule protects a human's work. Nothing then recovers it and the next run
++	// reports "not allocatable". The spawner knows the outcome, so it restores.
++	if commits == 0 && b.Outcome != "green" {
++		bd := bdClient{dir: repo.Path, run: execBD}
++		// Never reopen a bead somebody legitimately closed. A builder can
++		// correctly finish with no commits — "already done elsewhere, nothing
++		// to change" — and blindly reopening discards that close reason and
++		// makes the fleet redo the work.
++		if cur, err := bd.show(a.Bead); err == nil && cur.Status == "closed" {
++			_ = bd.note(a.Bead, fmt.Sprintf(
++				"Builder %s ended as %s with no commits, but this bead is closed — leaving it closed. See %s.",
++				a.Agent, b.Outcome, logPath))
++		} else if err := bd.reopen(a.Bead); err == nil {
++			// Clear the lease too. Reopening while leaving lease metadata
++			// behind produced a bead that was open, annotated as allocatable,
++			// filtered out by allocate, and reported as "blocked by an open
++			// dependency or gate" — which it was not.
++			if cur.Metadata != nil {
++				md := copyMD(cur.Metadata)
++				delete(md, leaseHolderKey)
++				delete(md, leaseExpiresKey)
++				_ = bd.setMetadata(a.Bead, md)
++			}
++			_ = bd.note(a.Bead, fmt.Sprintf(
++				"Builder %s ended as %s having committed nothing; the spawner returned this bead to open so it is allocatable again (fw-lb8.7). See %s.",
++				a.Agent, b.Outcome, logPath))
++		}
+ 	}
+ 	return b
+ }
+ 
++// headOf returns the commit a worktree will be cut from.
++func headOf(dir string) string {
++	out, err := inDir(dir, "git", "rev-parse", "HEAD").Output()
++	if err != nil {
++		return ""
++	}
++	return strings.TrimSpace(string(out))
++}
++
++// commitsSince counts what the builder itself added — commits between the base
++// the worktree was cut from and the branch head. This is the only evidence a
++// builder did work, and it must not credit whatever the base already carried.
++func commitsSince(dir, base, branch string) int {
++	if base == "" {
++		return 0
++	}
++	out, err := inDir(dir, "git", "rev-list", "--count", base+".."+branch).Output()
++	if err != nil {
++		return 0
++	}
++	n := 0
++	fmt.Sscanf(strings.TrimSpace(string(out)), "%d", &n)
++	return n
++}
++
+ func git2(dir string, args ...string) error {
+-	cmd := exec.Command("git", args...)
+-	cmd.Dir = dir
+-	if out, err := cmd.CombinedOutput(); err != nil {
++	if out, err := inDir(dir, "git", args...).CombinedOutput(); err != nil {
+ 		return fmt.Errorf("%s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+ 	}
+ 	return nil
+@@ -183,8 +345,8 @@ func Digest(bs []Builder) string {
+ 	for _, b := range bs {
+ 		counts[b.Outcome]++
+ 	}
+-	fmt.Fprintf(&sb, "%d builder(s): %d green, %d abandoned, %d timeout, %d error, %d skipped\n",
+-		len(bs), counts["green"], counts["abandoned"], counts["timeout"], counts["error"], counts["skipped"])
++	fmt.Fprintf(&sb, "%d builder(s): %d green, %d no-op, %d abandoned, %d timeout, %d error, %d skipped\n",
++		len(bs), counts["green"], counts["no-op"], counts["abandoned"], counts["timeout"], counts["error"], counts["skipped"])
+ 	for _, b := range bs {
+ 		fmt.Fprintf(&sb, "  %-22s %-12s %-10s %-8s %s\n",
+ 			b.Repo, b.Bead, b.Outcome, b.Took.Round(time.Second), b.Detail)
+diff --git a/tools/fleet/runcost.go b/tools/fleet/runcost.go
+new file mode 100644
+index 0000000..5512fdb
+--- /dev/null
++++ b/tools/fleet/runcost.go
+@@ -0,0 +1,76 @@
++// Recording what a builder actually cost (retro 2026-08, item 2).
++//
++// `fleet cost` shipped with the right distinction — zero spend and UNMEASURED
++// spend mean opposite things — and then measured nothing: 0 `usd` entries in 22
++// log lines. It is the instrument ADR 0001's cost test depends on, so an
++// unmeasured instrument makes the test undecidable, which is how four
++// mechanisms got built with nothing able to say no.
++//
++// The runner already knows. `claude -p --output-format json` returns
++// total_cost_usd and a usage block; the cost is read from the runner's own
++// report rather than estimated, because an estimate on a public dashboard is
++// the thing cost.go was written to refuse.
++package main
++
++import (
++	"encoding/json"
++	"strconv"
++	"strings"
++)
++
++// runReport is the subset of an agent runner's JSON result we record.
++type runReport struct {
++	TotalCostUSD float64 `json:"total_cost_usd"`
++	NumTurns     int     `json:"num_turns"`
++	IsError      bool    `json:"is_error"`
++	Usage        struct {
++		InputTokens        int `json:"input_tokens"`
++		OutputTokens       int `json:"output_tokens"`
++		CacheReadInput     int `json:"cache_read_input_tokens"`
++		CacheCreationInput int `json:"cache_creation_input_tokens"`
++	} `json:"usage"`
++}
++
++// tokens is every token the run consumed, cache included. Cache reads are
++// cheaper but not free, and omitting them would understate the bill.
++func (r runReport) tokens() int {
++	return r.Usage.InputTokens + r.Usage.OutputTokens +
++		r.Usage.CacheReadInput + r.Usage.CacheCreationInput
++}
++
++// parseRunReport pulls the runner's report out of its output. It returns ok=false
++// rather than a zero report when there is nothing to parse — a runner that does
++// not report cost leaves the run UNMEASURED, which cost.go already renders
++// honestly. Guessing here would defeat the whole distinction.
++func parseRunReport(out []byte) (runReport, bool) {
++	s := strings.TrimSpace(string(out))
++	// The report is the last JSON object in the stream; anything before it is
++	// the agent's prose.
++	i := strings.LastIndex(s, "{\"is_error\"")
++	if i < 0 {
++		i = strings.LastIndex(s, "{")
++	}
++	if i < 0 {
++		return runReport{}, false
++	}
++	var r runReport
++	if err := json.Unmarshal([]byte(s[i:]), &r); err != nil {
++		return runReport{}, false
++	}
++	if r.TotalCostUSD == 0 && r.tokens() == 0 {
++		return runReport{}, false // parsed something, but it carried no cost
++	}
++	return r, true
++}
++
++// logSpend appends the run's cost to the repo's audit log through guard.sh, so
++// it lands in the same append-only ledger `fleet cost` already reads.
++func logSpend(repoPath string, a Assignment, r runReport) error {
++	return inDir(repoPath, "tools/flywheel/guard.sh", "log", "bead.cost",
++		"bead="+a.Bead,
++		"agent="+a.Agent,
++		"usd="+strconv.FormatFloat(r.TotalCostUSD, 'f', 4, 64),
++		"tokens="+strconv.Itoa(r.tokens()),
++		"turns="+strconv.Itoa(r.NumTurns),
++	).Run()
++}

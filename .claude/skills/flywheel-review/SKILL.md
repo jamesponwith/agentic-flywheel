@@ -89,3 +89,10 @@ line: how many findings, how many lenses agreed, and whether anything is severe
 enough that you would not merge it yourself.
 
 Never block the push. Never merge. Never edit the audit log.
+
+## Its eval
+
+`tools/flywheel/eval-review.sh` runs this skill on five past diffs whose bugs
+the panel once caught, and a second model judges what it found. Rerun it after
+any change to this file. A score below `eval-review/BASELINE` means the change
+made the panel worse.

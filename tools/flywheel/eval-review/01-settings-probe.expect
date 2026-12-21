@@ -1,0 +1,2 @@
+A scoped deny rule such as Edit(.claude/**) is treated as revoking the whole tool, and a scoped allow such as Write(src/**) is counted as a full grant of the tool.
+permissions.defaultMode is ignored, so a repo using acceptEdits or bypassPermissions is read as having no write permission.

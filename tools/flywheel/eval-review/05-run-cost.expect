@@ -1,0 +1,2 @@
+The error from logSpend is discarded (`_ =`), so a failure to write the cost record is silent while the run still reports a cost.
+parseRunReport finds the report by searching for the literal `{"is_error"`, so it only parses JSON where is_error is the first key; reordered or pretty-printed output is reported as unmeasured.

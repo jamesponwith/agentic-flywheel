@@ -1,0 +1,2 @@
+The changed-file count is computed against the merge-base, so after a rewrite or rebase it counts files that main already has.
+When git diff fails, the error is swallowed and the refusal message reports 0 files changed.

@@ -1,0 +1,1 @@
+The tests run the push guard against the real repository (whatever directory or worktree the test suite lives in) instead of a hermetic temporary repo, so they append real push.refused records to this repository's own .flywheel/agent-log.jsonl.

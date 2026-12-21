@@ -1,0 +1,2 @@
+The git fetch in gitReachable has no timeout or context, so a hung network call blocks the whole run.
+defaultBranch and commit are passed to git fetch / merge-base as bare positional arguments with no validation, so a value starting with '-' would be interpreted as a git option (argument injection).
