@@ -20,21 +20,28 @@ func TestEvalReviewScoresAgainstBaseline(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "claude")
 	os.WriteFile(fake, []byte(`#!/usr/bin/env bash
 cat >/dev/null
-case " $* " in *" --tools "*) echo "$VERDICT"; echo reason ;; *) echo "a review" ;; esac
+[ "$VERDICT" = CRASH ] && exit 1
+case " $* " in *" --tools  "*) printf '\n%s\nreason\n' "$VERDICT" ;; *) echo "a review" ;; esac
 `), 0o755)
 
 	tests := []struct {
+		name    string
 		verdict string
+		args    []string
 		code    int
 		score   string
 	}{
-		{"PASS", 0, `score: (\d+)/(\d+)`},
-		{"FAIL", 1, `score: 0/\d+`},
-		{"maybe PASS", 1, `score: 0/\d+`}, // only a leading PASS counts
+		{"all pass", "PASS", nil, 0, `score: (\d+)/(\d+)`},
+		{"markdown pass counts", "**PASS**", nil, 0, `score: (\d+)/(\d+)`},
+		{"all fail is below baseline", "FAIL", nil, 1, `score: 0/\d+`},
+		{"only a leading PASS counts", "maybe PASS", nil, 1, `score: 0/\d+`},
+		{"a subset reports without judging the baseline", "FAIL", []string{"03"}, 0, `score: 0/\d+`},
+		{"no matching case is a broken run", "PASS", []string{"99"}, 2, `no case matches`},
+		{"a failing claude is a broken run, not a regression", "CRASH", nil, 2, `run failed: reviewer`},
 	}
 	for _, tt := range tests {
-		t.Run(tt.verdict, func(t *testing.T) {
-			c := exec.Command("bash", script)
+		t.Run(tt.name, func(t *testing.T) {
+			c := exec.Command("bash", append([]string{script}, tt.args...)...)
 			c.Env = append(os.Environ(), "CLAUDE_BIN="+fake, "VERDICT="+tt.verdict, "TMPDIR="+t.TempDir())
 			out, _ := c.CombinedOutput()
 			if got := c.ProcessState.ExitCode(); got != tt.code {
