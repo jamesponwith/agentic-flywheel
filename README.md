@@ -75,8 +75,7 @@ fleet bypasses [-since 30.days]             gates that got skipped, and by how m
 ```
 
 ```bash
-go build -o /tmp/fleet ./tools/fleet   # -o is mandatory: the binary name
-                                       # collides with the fleet/ config dir
+go build ./tools/fleet                 # writes ./fleet; pr.yml keeps this working
 ```
 
 Dry-run is the default rather than a special mode, so a plan can be printed,
