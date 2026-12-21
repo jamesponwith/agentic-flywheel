@@ -1,6 +1,6 @@
 ---
 name: flywheel-retro
-description: Read the flywheel's own history — DORA and agent metrics, closed beads, the review ledger, bypass counts, incidents — and propose what to do next as a short retro plus a list of candidate beads, always including at least one new check. Use monthly, or when asked to "run the retro" or "what should I work on next". Proposes; the human approves.
+description: Read the flywheel's own history — DORA and agent metrics, closed beads, the review ledger, bypass counts, incidents — and propose what to do next as a short retro plus a list of candidate beads, always ending with a New checks section. Use monthly, or when asked to "run the retro" or "what should I work on next". Proposes; the human approves.
 ---
 
 # flywheel-retro
@@ -52,7 +52,9 @@ and 4). So:
 
 - Read the failures: refusals and skipped gates in `.flywheel/agent-log.jsonl`,
   accepted high and medium findings in `.flywheel/review.jsonl`, and any review
-  comment that comes up more than once.
+  comment that comes up more than once. Skip records from `test/` and `*-probe`
+  agents, which are drills. A refusal is a check that worked, so it counts only
+  when the same refusal hits a real builder twice.
 - For each failure that happened twice, name the check that would have caught
   it. In order of preference: a type, a lint rule, a test, a CI step, a hook.
   Use a CLAUDE.md line only as a last resort, and say why nothing stronger
