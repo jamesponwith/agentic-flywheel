@@ -97,3 +97,16 @@
 {"ts":"2026-09-10T10:19:49Z","event":"bead.claimed","agent":"fleet/builder-go","repo":"agentic-flywheel-fw-64x","bead":"fw-64x"}
 {"ts":"2026-09-10T10:48:43Z","event":"bead.pr_opened","agent":"fleet/builder-go","repo":"agentic-flywheel-fw-64x","bead":"fw-64x","pr":"82"}
 {"ts":"2026-11-11T02:31:33Z","event":"outbox.applied","agent":"unknown","repo":"agentic-flywheel-fw-wxm","files":"1"}
+{"ts":"2026-10-08T10:32:03Z","event":"bead.cost","agent":"fleet/builder-claude","repo":"agentic-flywheel","bead":"fw-lyv","usd":"3.7320","tokens":"5125143","turns":"101"}
+{"ts":"2026-10-21T00:48:42Z","event":"bead.claimed","agent":"agentic-flywheel/builder","repo":"agentic-flywheel","bead":"fw-fsa.6"}
+{"ts":"2026-10-21T00:49:16Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-fsa.6","reason":"already-shipped-in-21"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-oef.10","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-cpd.5","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-cpd.6","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-wb2.8","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-fsa.7","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-fsa.8","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-fsa.3","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-lb8.2","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:51:21Z","event":"bead.closed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-lb8.6","reason":"already-shipped-before-restore"}
+{"ts":"2026-10-21T00:52:39Z","event":"bead.claimed","agent":"unknown","repo":"agentic-flywheel","bead":"fw-l8k.6"}
